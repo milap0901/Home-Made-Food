@@ -1,0 +1,430 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============ ENUMS ============
+
+enum Role {
+  CUSTOMER
+  ADMIN
+}
+
+enum MealType {
+  LUNCH
+  DINNER
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+}
+
+enum MealStatus {
+  SCHEDULED
+  PREPARING
+  READY
+  OUT_FOR_DELIVERY
+  DELIVERED
+  SKIPPED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  RAZORPAY
+  MOCK
+}
+
+enum PlanType {
+  DAILY
+  WEEKLY
+  MONTHLY
+  CUSTOM
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+enum VegType {
+  VEG
+  NON_VEG
+}
+
+// ============ USER & AUTH ============
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  phone         String?  @unique
+  passwordHash  String
+  role          Role     @default(CUSTOMER)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  addresses     Address[]
+  bookings      Booking[]
+  savedMeals    SavedMeal[]
+  subscriptions Subscription[]
+  reviews       Review[]
+  notifications Notification[]
+}
+
+model Address {
+  id           String   @id @default(cuid())
+  userId       String
+  label        String
+  fullAddress  String
+  area         String
+  city         String
+  state        String
+  pincode      String
+  landmark     String?
+  instructions String?
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookingMeals BookingMeal[]
+
+  @@index([userId])
+}
+
+// ============ MENU ============
+
+model MenuCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  items MenuItem[]
+}
+
+model MenuItem {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  categoryId  String
+  price       Decimal  @db.Decimal(10, 2)
+  imageUrl    String?
+  vegType     VegType  @default(VEG)
+  available   Boolean  @default(true)
+  active      Boolean  @default(true)
+  isExtra     Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  category      MenuCategory     @relation(fields: [categoryId], references: [id])
+  dailyMenuItems DailyMenuItem[]
+  bookingItems   BookingItem[]
+  savedMealItems SavedMealItem[]
+  standardTiffinItems StandardTiffinItem[]
+
+  @@index([categoryId])
+}
+
+model DailyMenu {
+  id        String   @id @default(cuid())
+  date      DateTime @db.Date
+  mealType  MealType
+  createdAt DateTime @default(now())
+
+  items DailyMenuItem[]
+
+  @@unique([date, mealType])
+}
+
+model DailyMenuItem {
+  id          String @id @default(cuid())
+  dailyMenuId String
+  menuItemId  String
+
+  dailyMenu DailyMenu @relation(fields: [dailyMenuId], references: [id], onDelete: Cascade)
+  menuItem  MenuItem  @relation(fields: [menuItemId], references: [id])
+
+  @@unique([dailyMenuId, menuItemId])
+}
+
+// Standard Tiffin template (admin configurable, quantities per item)
+model StandardTiffin {
+  id          String   @id @default(cuid())
+  name        String   @default("Standard Tiffin")
+  description String?
+  price       Decimal  @db.Decimal(10, 2)
+  active      Boolean  @default(true)
+
+  items StandardTiffinItem[]
+}
+
+model StandardTiffinItem {
+  id               String @id @default(cuid())
+  standardTiffinId String
+  menuItemId       String
+  quantity         Int    @default(1)
+
+  standardTiffin StandardTiffin @relation(fields: [standardTiffinId], references: [id], onDelete: Cascade)
+  menuItem       MenuItem       @relation(fields: [menuItemId], references: [id])
+}
+
+// ============ DELIVERY SLOTS & AREAS ============
+
+model DeliverySlot {
+  id        String   @id @default(cuid())
+  mealType  MealType
+  startTime String   // "12:00"
+  endTime   String   // "12:30"
+  capacity  Int
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  bookingMeals BookingMeal[]
+  slotBookings SlotBookingCount[]
+
+  @@index([mealType])
+}
+
+// Denormalized capacity counter per date+slot to enforce atomic capacity checks
+model SlotBookingCount {
+  id             String   @id @default(cuid())
+  deliverySlotId String
+  date           DateTime @db.Date
+  count          Int      @default(0)
+
+  deliverySlot DeliverySlot @relation(fields: [deliverySlotId], references: [id])
+
+  @@unique([deliverySlotId, date])
+}
+
+model DeliveryArea {
+  id             String   @id @default(cuid())
+  name           String
+  pincodes       String[] // list of serviceable pincodes
+  deliveryCharge Decimal  @db.Decimal(10, 2) @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+}
+
+// ============ BUSINESS RULES ============
+
+model BusinessSetting {
+  id                     String   @id @default("singleton")
+  businessName           String   @default("Homemade Tiffin")
+  logoUrl                String?
+  phone                  String?
+  email                  String?
+  address                String?
+  currency               String   @default("INR")
+  taxPercent             Decimal  @db.Decimal(5, 2) @default(0)
+  freeDeliveryThreshold  Decimal  @db.Decimal(10, 2) @default(0)
+  minOrderAmount         Decimal  @db.Decimal(10, 2) @default(0)
+  maxOrderAmount         Decimal? @db.Decimal(10, 2)
+  lunchCutoffTime        String   @default("20:00") // previous day
+  dinnerCutoffTime       String   @default("14:00") // same day
+  modifyCutoffHours      Int      @default(12)       // hours before delivery
+  weeklyClosedDays       Int[]    @default([])        // 0=Sun..6=Sat
+  updatedAt              DateTime @updatedAt
+}
+
+model Holiday {
+  id     String   @id @default(cuid())
+  date   DateTime @db.Date @unique
+  reason String?
+}
+
+// ============ SUBSCRIPTION PLANS ============
+
+model MealPlan {
+  id              String   @id @default(cuid())
+  name            String
+  type            PlanType
+  price           Decimal  @db.Decimal(10, 2)
+  numberOfMeals   Int
+  allowedMealTypes MealType[]
+  durationDays    Int
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id            String    @id @default(cuid())
+  userId        String
+  mealPlanId    String
+  startDate     DateTime  @db.Date
+  endDate       DateTime  @db.Date
+  mealsRemaining Int
+  active        Boolean   @default(true)
+  pausedFrom    DateTime? @db.Date
+  pausedTo      DateTime? @db.Date
+  createdAt     DateTime  @default(now())
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mealPlan MealPlan @relation(fields: [mealPlanId], references: [id])
+
+  @@index([userId])
+}
+
+// ============ BOOKING ============
+
+model Booking {
+  id            String        @id @default(cuid())
+  bookingNumber String        @unique
+  userId        String
+  status        BookingStatus @default(PENDING)
+  subtotal      Decimal       @db.Decimal(10, 2)
+  deliveryFee   Decimal       @db.Decimal(10, 2) @default(0)
+  discount      Decimal       @db.Decimal(10, 2) @default(0)
+  tax           Decimal       @db.Decimal(10, 2) @default(0)
+  total         Decimal       @db.Decimal(10, 2)
+  couponId      String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  coupon  Coupon?       @relation(fields: [couponId], references: [id])
+  meals   BookingMeal[]
+  payment Payment?
+
+  @@index([userId])
+}
+
+model BookingMeal {
+  id             String     @id @default(cuid())
+  bookingId      String
+  date           DateTime   @db.Date
+  mealType       MealType
+  deliverySlotId String
+  addressId      String
+  isStandard     Boolean    @default(false)
+  status         MealStatus @default(SCHEDULED)
+  price          Decimal    @db.Decimal(10, 2)
+  instructions   String?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  booking      Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  deliverySlot DeliverySlot @relation(fields: [deliverySlotId], references: [id])
+  address      Address      @relation(fields: [addressId], references: [id])
+  items        BookingItem[]
+
+  @@index([bookingId])
+  @@index([date, mealType])
+  @@index([deliverySlotId, date])
+}
+
+model BookingItem {
+  id            String  @id @default(cuid())
+  bookingMealId String
+  menuItemId    String
+  quantity      Int     @default(1)
+  priceAtBooking Decimal @db.Decimal(10, 2)
+  isExtra       Boolean @default(false)
+
+  bookingMeal BookingMeal @relation(fields: [bookingMealId], references: [id], onDelete: Cascade)
+  menuItem    MenuItem    @relation(fields: [menuItemId], references: [id])
+
+  @@index([bookingMealId])
+}
+
+// ============ SAVED MEALS ============
+
+model SavedMeal {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  createdAt DateTime @default(now())
+
+  user  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items SavedMealItem[]
+}
+
+model SavedMealItem {
+  id          String @id @default(cuid())
+  savedMealId String
+  menuItemId  String
+  quantity    Int    @default(1)
+
+  savedMeal SavedMeal @relation(fields: [savedMealId], references: [id], onDelete: Cascade)
+  menuItem  MenuItem  @relation(fields: [menuItemId], references: [id])
+}
+
+// ============ PAYMENTS ============
+
+model Payment {
+  id                String          @id @default(cuid())
+  bookingId         String          @unique
+  provider          PaymentProvider @default(MOCK)
+  providerOrderId   String?
+  providerPaymentId String?
+  providerSignature String?
+  amount            Decimal         @db.Decimal(10, 2)
+  status            PaymentStatus   @default(PENDING)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+}
+
+// ============ COUPONS ============
+
+model Coupon {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  discountType   DiscountType
+  discountValue  Decimal      @db.Decimal(10, 2)
+  minOrderAmount Decimal      @db.Decimal(10, 2) @default(0)
+  maxDiscount    Decimal?     @db.Decimal(10, 2)
+  expiresAt      DateTime?
+  usageLimit     Int?
+  usedCount      Int          @default(0)
+  active         Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+
+  bookings Booking[]
+}
+
+// ============ REVIEWS ============
+
+model Review {
+  id        String   @id @default(cuid())
+  userId    String
+  rating    Int
+  comment   String?
+  approved  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ============ NOTIFICATIONS ============
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
